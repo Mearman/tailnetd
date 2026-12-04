@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package tun
 
@@ -7,43 +7,49 @@ import (
 	"net/netip"
 )
 
-// Device is an unimplemented stub on non-macOS platforms.
+// Device is an unimplemented stub on unsupported platforms.
 type Device struct{}
 
-// OpenDevice returns an unsupported-platform error on non-macOS systems.
+// OpenDevice returns an unsupported-platform error outside macOS and Linux.
 func OpenDevice(_ int, _, _ netip.Addr, _ netip.Prefix) (*Device, error) {
-	return nil, errors.New("tun driver is supported on macOS only")
+	return nil, errors.New("tun driver is supported on macOS and Linux only")
 }
 
 // Name returns an empty interface name.
 func (*Device) Name() string { return "" }
 
-// ReadPacket is unsupported on non-macOS systems.
-func (*Device) ReadPacket(_ [][]byte, _ []int) ([]byte, error) {
+// NewPacketScratch allocates empty scratch slices on unsupported platforms.
+func (*Device) NewPacketScratch() ([][]byte, []int) { return nil, nil }
+
+// ReadPackets is unsupported outside macOS and Linux.
+func (*Device) ReadPackets(_ [][]byte, _ []int) ([][]byte, error) {
 	return nil, errors.New("unsupported platform")
 }
 
-// WritePacket is unsupported on non-macOS systems.
+// WritePacket is unsupported outside macOS and Linux.
 func (*Device) WritePacket(_ []byte) error { return errors.New("unsupported platform") }
 
 // Close closes the stub device.
 func (*Device) Close() error { return nil }
 
-// NewPacketScratch allocates empty scratch slices on non-macOS systems.
-func NewPacketScratch(_ int) ([][]byte, []int) { return nil, nil }
+type unsupportedRouteOps struct{}
 
-// DarwinRouteOps is a no-op RouteOps stub on non-macOS platforms.
-type DarwinRouteOps struct{}
-
-// AddRoute is unsupported outside macOS.
-func (DarwinRouteOps) AddRoute(_ string, _ netip.Prefix) error {
+func (unsupportedRouteOps) AddRoute(_ string, _ netip.Prefix) error {
 	return errors.New("unsupported platform")
 }
 
-// DelRoute is unsupported outside macOS.
-func (DarwinRouteOps) DelRoute(_ string, _ netip.Prefix) error {
+func (unsupportedRouteOps) DelRoute(_ string, _ netip.Prefix) error {
 	return errors.New("unsupported platform")
 }
 
-// FlushSystemDNS is a no-op outside macOS.
+// NewSystemRouteOps returns an unsupported RouteOps stub.
+func NewSystemRouteOps() RouteOps { return unsupportedRouteOps{} }
+
+// NewSystemDNS returns the resolver stub manager.
+func NewSystemDNS(_ string) SystemDNS { return NewResolverManager("") }
+
+// CleanupStaleDNS is a no-op on unsupported platforms.
+func CleanupStaleDNS() error { return nil }
+
+// FlushSystemDNS is a no-op outside macOS and Linux.
 func FlushSystemDNS() {}

@@ -45,18 +45,37 @@ func OpenDevice(mtu int, gw, peer netip.Addr, fakePrefix netip.Prefix) (*Device,
 // Name returns the kernel-assigned utun interface name (e.g. utun9).
 func (d *Device) Name() string { return d.name }
 
-// ReadPacket reads a single IP packet from utun into a fresh slice.
-func (d *Device) ReadPacket(scratch [][]byte, sizes []int) ([]byte, error) {
+// NewPacketScratch allocates reusable scratch buffers for ReadPackets.
+func (d *Device) NewPacketScratch() ([][]byte, []int) {
+	batch := max(d.raw.BatchSize(), 1)
+	scratch := make([][]byte, batch)
+	sizes := make([]int, batch)
+	for i := range scratch {
+		scratch[i] = make([]byte, darwinPIOffset+d.mtu+256)
+	}
+	return scratch, sizes
+}
+
+// ReadPackets reads one or more IP packets from utun into fresh slices.
+func (d *Device) ReadPackets(scratch [][]byte, sizes []int) ([][]byte, error) {
 	n, err := d.raw.Read(scratch, sizes, darwinPIOffset)
 	if err != nil {
 		return nil, err
 	}
-	if n == 0 || sizes[0] <= 0 {
+	if n == 0 {
 		return nil, nil
 	}
-	pkt := make([]byte, sizes[0])
-	copy(pkt, scratch[0][darwinPIOffset:darwinPIOffset+sizes[0]])
-	return pkt, nil
+	pkts := make([][]byte, 0, n)
+	for i := range n {
+		sz := sizes[i]
+		if sz <= 0 {
+			continue
+		}
+		pkt := make([]byte, sz)
+		copy(pkt, scratch[i][darwinPIOffset:darwinPIOffset+sz])
+		pkts = append(pkts, pkt)
+	}
+	return pkts, nil
 }
 
 // WritePacket writes an IP packet to utun with the 4-byte macOS PI header headroom.
@@ -70,12 +89,6 @@ func (d *Device) WritePacket(pkt []byte) error {
 // Close shuts down the utun device, automatically dropping its routes from the kernel table.
 func (d *Device) Close() error {
 	return d.raw.Close()
-}
-
-// NewPacketScratch allocates reusable scratch buffers for ReadPacket.
-func NewPacketScratch(mtu int) ([][]byte, []int) {
-	buf := make([]byte, darwinPIOffset+mtu+256)
-	return [][]byte{buf}, []int{0}
 }
 
 // DarwinRouteOps installs and removes IPv4 routes via /sbin/route.
@@ -99,20 +112,17 @@ func (DarwinRouteOps) DelRoute(_ string, dst netip.Prefix) error {
 	return err
 }
 
+// NewSystemRouteOps returns the macOS RouteOps implementation.
+func NewSystemRouteOps() RouteOps { return DarwinRouteOps{} }
+
+// NewSystemDNS returns the macOS /etc/resolver DNS manager.
+func NewSystemDNS(_ string) SystemDNS { return NewResolverManager("") }
+
+// CleanupStaleDNS removes leftover marker-owned /etc/resolver files from an earlier ungraceful exit.
+func CleanupStaleDNS() error { return NewResolverManager("").Cleanup() }
+
 // FlushSystemDNS clears macOS negative and positive resolver caches after topology changes.
 func FlushSystemDNS() {
 	_ = exec.Command("/usr/bin/dscacheutil", "-flushcache").Run()
 	_ = exec.Command("/usr/bin/killall", "-HUP", "mDNSResponder").Run()
-}
-
-func runCmd(bin string, args ...string) error {
-	out, err := exec.Command(bin, args...).CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg != "" {
-			return fmt.Errorf("%s %s: %w: %s", bin, strings.Join(args, " "), err, msg)
-		}
-		return fmt.Errorf("%s %s: %w", bin, strings.Join(args, " "), err)
-	}
-	return nil
 }

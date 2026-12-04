@@ -121,7 +121,7 @@ func DetectLocalLAN(fakePrefix netip.Prefix) (lans []netip.Prefix, primaryIP net
 			if bits == 32 && ones > 0 {
 				lans = append(lans, netip.PrefixFrom(ip4, ones).Masked())
 			}
-			if !primaryIP.IsValid() && strings.HasPrefix(name, "en") {
+			if !primaryIP.IsValid() && hasLANPrefix(name) {
 				primaryIP = ip4
 			} else if !fallbackIP.IsValid() {
 				fallbackIP = ip4
@@ -134,8 +134,21 @@ func DetectLocalLAN(fakePrefix netip.Prefix) (lans []netip.Prefix, primaryIP net
 	return lans, primaryIP
 }
 
+func hasLANPrefix(name string) bool {
+	for _, prefix := range []string{"en", "eth", "wl"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func isIgnoredInterface(name string) bool {
-	for _, prefix := range []string{"utun", "tun", "tap", "lo", "awdl", "llw", "gif", "stf", "anpi", "ap", "p2p"} {
+	for _, prefix := range []string{
+		"utun", "tun", "tap", "tailnetd", "tailscale",
+		"docker", "br-", "veth", "virbr", "cni", "flannel", "wg",
+		"lo", "awdl", "llw", "gif", "stf", "anpi", "ap", "p2p",
+	} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

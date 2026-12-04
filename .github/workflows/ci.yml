@@ -31,17 +31,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build Darwin release tarballs
+      - name: Build release tarballs
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           mkdir -p dist
           build_target() {
-            local goarch="$1"
-            local target="$2"
+            local goos="$1"
+            local goarch="$2"
+            local target="$3"
             local dir="tailnetd-${TAG}-${target}"
             mkdir -p "dist/${dir}"
-            CGO_ENABLED=0 GOOS=darwin GOARCH="${goarch}" go build \
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build \
               -trimpath \
               -ldflags "-s -w -X main.version=${TAG}" \
               -o "dist/${dir}/tailnetd" \
@@ -50,8 +51,10 @@ jobs:
             (cd dist && shasum -a 256 "${dir}.tar.gz" > "${dir}.tar.gz.sha256")
             rm -rf "dist/${dir}"
           }
-          build_target arm64 aarch64-apple-darwin
-          build_target amd64 x86_64-apple-darwin
+          build_target darwin arm64 aarch64-apple-darwin
+          build_target darwin amd64 x86_64-apple-darwin
+          build_target linux arm64 aarch64-unknown-linux-gnu
+          build_target linux amd64 x86_64-unknown-linux-gnu
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

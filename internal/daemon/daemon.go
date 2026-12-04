@@ -1,4 +1,4 @@
-// Package daemon coordinates tailnet nodes, DNS, gVisor forwarding, and macOS TUN lifecycle.
+// Package daemon coordinates tailnet nodes, DNS, gVisor forwarding, and OS TUN lifecycle.
 package daemon
 
 import (
@@ -40,9 +40,9 @@ type Daemon struct {
 	tunDev      *tun.Device
 	eng         *tun.Engine
 	dnsSrv      *dns.Server
-	routeMgr    *tun.RouteManager
-	resolverMgr *tun.ResolverManager
-	ctlSrv      *ctl.Server
+	routeMgr *tun.RouteManager
+	dnsMgr   tun.SystemDNS
+	ctlSrv   *ctl.Server
 
 	reconcileCh chan struct{}
 	cancel      context.CancelFunc
@@ -97,7 +97,6 @@ func New(cfg *config.Config, version string, logf func(string, ...any)) (*Daemon
 		nodes:       make(map[string]*tailnet.Node, len(cfg.Tailnets)),
 		nodeOrder:   make([]*tailnet.Node, 0, len(cfg.Tailnets)),
 		hostnames:   make(map[string]string, len(cfg.Tailnets)),
-		resolverMgr: tun.NewResolverManager(""),
 		reconcileCh: make(chan struct{}, 1),
 		logf:        logf,
 	}
@@ -168,7 +167,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.cancel = cancel
 
 	// Clear stale marker-owned resolver files from any previous ungraceful shutdown.
-	if err := d.resolverMgr.Cleanup(); err != nil {
+	if err := tun.CleanupStaleDNS(); err != nil {
 		return err
 	}
 
@@ -177,7 +176,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 	d.tunDev = dev
-	d.routeMgr = tun.NewRouteManager(dev.Name(), tun.DarwinRouteOps{})
+	d.routeMgr = tun.NewRouteManager(dev.Name(), tun.NewSystemRouteOps())
+	d.dnsMgr = tun.NewSystemDNS(dev.Name())
 	lans, _ := tun.DetectLocalLAN(d.fakePrefix)
 	d.setLANs(lans)
 
@@ -229,8 +229,8 @@ func (d *Daemon) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	if d.resolverMgr != nil {
-		if err := d.resolverMgr.Cleanup(); err != nil {
+	if d.dnsMgr != nil {
+		if err := d.dnsMgr.Cleanup(); err != nil {
 			errs = append(errs, err)
 		}
 		tun.FlushSystemDNS()
@@ -411,11 +411,11 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 		}
 
 		domains, searches := d.router.ManagedDomains()
-		changed, err := d.resolverMgr.Sync(d.pool.Peer(), domains, searches)
+		changed, err := d.dnsMgr.Sync(d.pool.Peer(), domains, searches)
 		if err != nil {
 			d.logf("sync resolver: %v", err)
 		}
-		if flush || changed || lanChanged || !d.resolverMgr.Intact(d.pool.Peer(), domains, searches) {
+		if flush || changed || lanChanged || !d.dnsMgr.Intact(d.pool.Peer(), domains, searches) {
 			tun.FlushSystemDNS()
 		}
 	}
@@ -443,14 +443,16 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 }
 
 func (d *Daemon) pumpInbound() {
-	scratch, sizes := tun.NewPacketScratch(d.cfg.TUN.MTU)
+	scratch, sizes := d.tunDev.NewPacketScratch()
 	for {
-		pkt, err := d.tunDev.ReadPacket(scratch, sizes)
+		pkts, err := d.tunDev.ReadPackets(scratch, sizes)
 		if err != nil {
 			return
 		}
-		if len(pkt) > 0 {
-			d.eng.InjectInbound(pkt)
+		for _, pkt := range pkts {
+			if len(pkt) > 0 {
+				d.eng.InjectInbound(pkt)
+			}
 		}
 	}
 }

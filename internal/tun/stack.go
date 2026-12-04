@@ -3,6 +3,7 @@ package tun
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -41,6 +43,9 @@ type DialFunc func(ctx context.Context, tailnet, network, address string) (net.C
 // PingFunc measures ICMP round-trip reachability across a named tailnet.
 type PingFunc func(ctx context.Context, tailnet string, dst netip.Addr) (time.Duration, error)
 
+// DNSHandler answers a decoded DNS query inside the tunnel engine.
+type DNSHandler func(ctx context.Context, req *mdns.Msg) *mdns.Msg
+
 // Engine bridges raw IP packets with gVisor TCP/UDP forwarders and tailnet dials.
 type Engine struct {
 	ep          *channel.Endpoint
@@ -49,6 +54,7 @@ type Engine struct {
 	router      *router.Router
 	dial        DialFunc
 	ping        PingFunc
+	dnsHandler  DNSHandler
 	lanPrefixes func() []netip.Prefix
 	logf        func(string, ...any)
 
@@ -117,6 +123,11 @@ func NewEngine(mtu uint32, pool *fakeip.Pool, r *router.Router, dial DialFunc, p
 	go eng.pumpStackOutbound(pumpCtx)
 
 	return eng, nil
+}
+
+// SetDNSHandler installs an in-stack DNS responder on pool.Peer():53.
+func (e *Engine) SetDNSHandler(h DNSHandler) {
+	e.dnsHandler = h
 }
 
 // Close shuts down the gVisor stack and channel endpoint.
@@ -221,6 +232,19 @@ func (e *Engine) handleTCP(r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
+	if dstIP == e.pool.Peer() && id.LocalPort == 53 && e.dnsHandler != nil {
+		var wq waiter.Queue
+		ep, tcpErr := r.CreateEndpoint(&wq)
+		if tcpErr != nil {
+			r.Complete(true)
+			return
+		}
+		r.Complete(false)
+		localConn := gonet.NewTCPConn(&wq, ep)
+		defer localConn.Close()
+		e.serveDNSTCP(localConn)
+		return
+	}
 	tailnet, realIP, ok := e.resolveDestination(dstIP)
 	if !ok || e.dial == nil {
 		// Never dial direct when a destination is unclaimed or unknown; reset to prevent loops.
@@ -258,6 +282,16 @@ func (e *Engine) handleUDP(r *udp.ForwarderRequest) bool {
 	if !ok {
 		return false
 	}
+	if dstIP == e.pool.Peer() && id.LocalPort == 53 && e.dnsHandler != nil {
+		var wq waiter.Queue
+		ep, err := r.CreateEndpoint(&wq)
+		if err != nil {
+			return false
+		}
+		localConn := gonet.NewUDPConn(&wq, ep)
+		go e.serveDNSUDP(localConn)
+		return true
+	}
 	tailnet, realIP, ok := e.resolveDestination(dstIP)
 	if !ok || e.dial == nil {
 		return false
@@ -283,6 +317,71 @@ func (e *Engine) handleUDP(r *udp.ForwarderRequest) bool {
 		relayUDP(localConn, remoteConn, udpIdleTimeout)
 	}()
 	return true
+}
+
+func (e *Engine) serveDNSUDP(conn *gonet.UDPConn) {
+	defer conn.Close()
+	buf := make([]byte, 4096)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		n, err := conn.Read(buf)
+		if err != nil || n == 0 {
+			return
+		}
+		var req mdns.Msg
+		if err := req.Unpack(buf[:n]); err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+		resp := e.dnsHandler(ctx, &req)
+		cancel()
+		if resp == nil {
+			continue
+		}
+		raw, err := resp.Pack()
+		if err != nil {
+			continue
+		}
+		_, _ = conn.Write(raw)
+	}
+}
+
+func (e *Engine) serveDNSTCP(conn *gonet.TCPConn) {
+	var lenBuf [2]byte
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+			return
+		}
+		msgLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if msgLen == 0 {
+			return
+		}
+		msgBuf := make([]byte, msgLen)
+		if _, err := io.ReadFull(conn, msgBuf); err != nil {
+			return
+		}
+		var req mdns.Msg
+		if err := req.Unpack(msgBuf); err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+		resp := e.dnsHandler(ctx, &req)
+		cancel()
+		if resp == nil {
+			return
+		}
+		raw, err := resp.Pack()
+		if err != nil {
+			return
+		}
+		frame := make([]byte, 2+len(raw))
+		binary.BigEndian.PutUint16(frame[:2], uint16(len(raw)))
+		copy(frame[2:], raw)
+		if _, err := conn.Write(frame); err != nil {
+			return
+		}
+	}
 }
 
 func (e *Engine) handleICMPEcho(reqPkt []byte, ihl int) {

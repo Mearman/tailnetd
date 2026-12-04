@@ -82,9 +82,9 @@ func TestResolveNamespacesAndCollisions(t *testing.T) {
 		t.Fatalf("Resolve(svc.home.example.net) = %+v", split)
 	}
 
-	// Managed domains exclude ts.net and list search suffixes in config order.
+	// Managed domains exclude ts.net and place all MagicDNS suffixes before custom search domains.
 	doms, searches := r.ManagedDomains()
-	if len(searches) < 3 || searches[0] != "personal-tail.ts.net" || searches[1] != "home.example.net" || searches[2] != "work-tail.ts.net" {
+	if len(searches) < 3 || searches[0] != "personal-tail.ts.net" || searches[1] != "work-tail.ts.net" || searches[2] != "home.example.net" {
 		t.Fatalf("searchDomains = %v", searches)
 	}
 	_ = doms

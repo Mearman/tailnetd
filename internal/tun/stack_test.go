@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -84,6 +85,20 @@ func TestEngineTCPUDPICMPAndRejectUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer eng.Close()
+
+	eng.SetDNSHandler(func(_ context.Context, req *mdns.Msg) *mdns.Msg {
+		resp := new(mdns.Msg)
+		resp.SetReply(req)
+		if len(req.Question) > 0 && req.Question[0].Name == "db.work.ts.net." {
+			resp.Answer = []mdns.RR{
+				&mdns.A{
+					Hdr: mdns.RR_Header{Name: req.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30},
+					A:   fakeHost.AsSlice(),
+				},
+			}
+		}
+		return resp
+	})
 
 	// Create a client gVisor stack simulating the host kernel sending packets over utun.
 	clientEP := channel.New(256, 1500, "")
@@ -191,7 +206,65 @@ func TestEngineTCPUDPICMPAndRejectUnknown(t *testing.T) {
 		t.Fatalf("UDP reply = (%q, %v), want (udp:pkt, nil)", string(buf[:n]), err)
 	}
 
-	// 4. Test ICMPv4 Echo Request over FakeIP produces checksummed Echo Reply with matching ID/seq.
+	// 4. Test UDP and TCP DNS queries to pool.Peer():53 inside the gVisor stack.
+	dnsPeer := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(pool.Peer().As4()), Port: 53}
+	dnsReq := new(mdns.Msg)
+	dnsReq.SetQuestion("db.work.ts.net.", mdns.TypeA)
+	packedReq, err := dnsReq.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dnsUDP, err := gonet.DialUDP(clientStack, &tcpip.FullAddress{NIC: 1, Addr: clientAddr}, &dnsPeer, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("UDP DNS dial failed: %v", err)
+	}
+	if _, err := dnsUDP.Write(packedReq); err != nil {
+		t.Fatal(err)
+	}
+	dnsBuf := make([]byte, 512)
+	_ = dnsUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
+	dn, err := dnsUDP.Read(dnsBuf)
+	_ = dnsUDP.Close()
+	if err != nil {
+		t.Fatalf("UDP DNS read failed: %v", err)
+	}
+	var udpReply mdns.Msg
+	if err := udpReply.Unpack(dnsBuf[:dn]); err != nil || len(udpReply.Answer) != 1 {
+		t.Fatalf("UDP DNS unpack = (%v, answers=%d)", err, len(udpReply.Answer))
+	}
+	if gotIP := udpReply.Answer[0].(*mdns.A).A.String(); gotIP != fakeHost.String() {
+		t.Fatalf("UDP DNS answer = %s, want %s", gotIP, fakeHost)
+	}
+
+	dnsTCP, err := gonet.DialContextTCP(ctx, clientStack, dnsPeer, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatalf("TCP DNS dial failed: %v", err)
+	}
+	frame := make([]byte, 2+len(packedReq))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(packedReq)))
+	copy(frame[2:], packedReq)
+	if _, err := dnsTCP.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+	var lenHdr [2]byte
+	if _, err := io.ReadFull(dnsTCP, lenHdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	tcpBody := make([]byte, binary.BigEndian.Uint16(lenHdr[:]))
+	if _, err := io.ReadFull(dnsTCP, tcpBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = dnsTCP.Close()
+	var tcpReply mdns.Msg
+	if err := tcpReply.Unpack(tcpBody); err != nil || len(tcpReply.Answer) != 1 {
+		t.Fatalf("TCP DNS unpack = (%v, answers=%d)", err, len(tcpReply.Answer))
+	}
+	if gotIP := tcpReply.Answer[0].(*mdns.A).A.String(); gotIP != fakeHost.String() {
+		t.Fatalf("TCP DNS answer = %s, want %s", gotIP, fakeHost)
+	}
+
+	// 5. Test ICMPv4 Echo Request over FakeIP produces checksummed Echo Reply with matching ID/seq.
 	icmpEng, err := NewEngine(1500, pool, r, dial, ping, nil, nil)
 	if err != nil {
 		t.Fatal(err)

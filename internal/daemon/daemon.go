@@ -152,16 +152,17 @@ func New(cfg *config.Config, version string, logf func(string, ...any)) (*Daemon
 	}
 	d.eng = eng
 
-	dnsAddr := net.JoinHostPort(pool.Gateway().String(), "53")
+	dnsAddr := net.JoinHostPort(pool.Peer().String(), "53")
 	d.dnsSrv = dns.NewServer(dnsAddr, r, pool, func(name string) (dns.QueryClient, bool) {
 		n, ok := d.nodes[strings.ToLower(name)]
 		return n, ok
 	})
+	d.eng.SetDNSHandler(d.dnsSrv.HandleQuery)
 	d.ctlSrv = ctl.NewServer(cfg.ControlSocket, d)
 	return d, nil
 }
 
-// Start opens the utun interface, binds DNS and control sockets, and brings up all tailnets.
+// Start opens the utun interface, binds the control socket, and brings up all tailnets.
 func (d *Daemon) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	d.cancel = cancel
@@ -180,9 +181,6 @@ func (d *Daemon) Start(ctx context.Context) error {
 	lans, _ := tun.DetectLocalLAN(d.fakePrefix)
 	d.setLANs(lans)
 
-	if err := d.dnsSrv.Start(); err != nil {
-		return err
-	}
 	if err := d.ctlSrv.Start(); err != nil {
 		return err
 	}
@@ -413,11 +411,11 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 		}
 
 		domains, searches := d.router.ManagedDomains()
-		changed, err := d.resolverMgr.Sync(d.pool.Gateway(), domains, searches)
+		changed, err := d.resolverMgr.Sync(d.pool.Peer(), domains, searches)
 		if err != nil {
 			d.logf("sync resolver: %v", err)
 		}
-		if flush || changed || lanChanged || !d.resolverMgr.Intact(d.pool.Gateway(), domains, searches) {
+		if flush || changed || lanChanged || !d.resolverMgr.Intact(d.pool.Peer(), domains, searches) {
 			tun.FlushSystemDNS()
 		}
 	}

@@ -470,6 +470,7 @@ func (r *Router) ManagedDomains() (domains []string, searchDomains []string) {
 		searchBytes += extra
 	}
 
+	// Place every tailnet's MagicDNS suffix ahead of custom search domains so a wildcard on one tailnet never shadows another tailnet's hosts.
 	for _, name := range r.order {
 		it := r.tailnets[name]
 		addDom(it.name)
@@ -478,6 +479,9 @@ func (r *Router) ManagedDomains() (domains []string, searchDomains []string) {
 		for _, sd := range it.splitDomains {
 			addDom(sd)
 		}
+	}
+	for _, name := range r.order {
+		it := r.tailnets[name]
 		for _, sd := range it.searchDomains {
 			addSearch(sd)
 		}

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Darwin release tarballs
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          build_target() {
+            local goarch="$1"
+            local target="$2"
+            local dir="tailnetd-${TAG}-${target}"
+            mkdir -p "dist/${dir}"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="${goarch}" go build \
+              -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "dist/${dir}/tailnetd" \
+              ./cmd/tailnetd
+            tar -C dist -czf "dist/${dir}.tar.gz" "${dir}"
+            (cd dist && shasum -a 256 "${dir}.tar.gz" > "${dir}.tar.gz.sha256")
+            rm -rf "dist/${dir}"
+          }
+          build_target arm64 aarch64-apple-darwin
+          build_target amd64 x86_64-apple-darwin
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "${TAG}" \
+            --title "${TAG}" \
+            --generate-notes \
+            dist/*.tar.gz \
+            dist/*.sha256

@@ -1,0 +1,4 @@
+.DS_Store
+/tailnetd
+*.test
+coverage.out

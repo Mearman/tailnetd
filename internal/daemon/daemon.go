@@ -405,16 +405,17 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 		lanChanged := !reflect.DeepEqual(lans, prevLANs)
 		d.setLANs(lans)
 
-		desired := d.router.DesiredSubnets(d.fakePrefix, lans)
-		if err := d.routeMgr.Reconcile(desired); err != nil {
-			d.logf("reconcile routes: %v", err)
-		}
-
 		domains, searches := d.router.ManagedDomains()
 		changed, err := d.dnsMgr.Sync(d.pool.Peer(), domains, searches)
 		if err != nil {
 			d.logf("sync resolver: %v", err)
 		}
+
+		desired := d.router.DesiredSubnets(d.fakePrefix, lans)
+		if err := d.routeMgr.Reconcile(desired); err != nil {
+			d.logf("reconcile routes: %v", err)
+		}
+
 		if flush || changed || lanChanged || !d.dnsMgr.Intact(d.pool.Peer(), domains, searches) {
 			tun.FlushSystemDNS()
 		}

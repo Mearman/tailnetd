@@ -123,9 +123,32 @@ func (rm *ResolverManager) writeManaged(name string, want []byte) (bool, error) 
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
-	if err := os.WriteFile(path, want, 0o644); err != nil {
+	tmp, err := os.CreateTemp(rm.dir, ".tailnetd.tmp-*")
+	if err != nil {
+		return false, fmt.Errorf("create temp resolver %s: %w", path, err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(want); err != nil {
+		_ = tmp.Close()
 		return false, fmt.Errorf("write resolver %s: %w", path, err)
 	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("chmod resolver %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return false, fmt.Errorf("close resolver %s: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return false, fmt.Errorf("rename resolver %s: %w", path, err)
+	}
+	cleanupTmp = false
 	return true, nil
 }
 
@@ -139,7 +162,7 @@ func (rm *ResolverManager) cleanupExcept(keep map[string]bool) (bool, error) {
 	}
 	removed := false
 	for _, entry := range entries {
-		if entry.IsDir() || (keep != nil && keep[entry.Name()]) {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || (keep != nil && keep[entry.Name()]) {
 			continue
 		}
 		path := filepath.Join(rm.dir, entry.Name())

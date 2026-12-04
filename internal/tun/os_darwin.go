@@ -121,8 +121,18 @@ func NewSystemDNS(_ string) SystemDNS { return NewResolverManager("") }
 // CleanupStaleDNS removes leftover marker-owned /etc/resolver files from an earlier ungraceful exit.
 func CleanupStaleDNS() error { return NewResolverManager("").Cleanup() }
 
-// FlushSystemDNS clears macOS negative and positive resolver caches after topology changes.
+const scutilFlushKey = "State:/Network/Service/dev.mearman.tailnetd/DNS"
+
+// FlushSystemDNS prompts configd to rebuild /etc/resolver state and clears macOS resolver caches.
 func FlushSystemDNS() {
+	setCmd := exec.Command("/usr/sbin/scutil")
+	setCmd.Stdin = strings.NewReader("d.init\nd.add ServerAddresses * 198.18.0.2\nd.add SupplementalMatchDomains * search.tailnetd\nset " + scutilFlushKey + "\nquit\n")
+	_ = setCmd.Run()
+
+	rmCmd := exec.Command("/usr/sbin/scutil")
+	rmCmd.Stdin = strings.NewReader("remove " + scutilFlushKey + "\nquit\n")
+	_ = rmCmd.Run()
+
 	_ = exec.Command("/usr/bin/dscacheutil", "-flushcache").Run()
 	_ = exec.Command("/usr/bin/killall", "-HUP", "mDNSResponder").Run()
 }

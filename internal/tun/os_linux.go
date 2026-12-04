@@ -14,6 +14,15 @@ import (
 // wireguard-go uses virtioNetHdrLen = 10 bytes ahead of offset on Linux TUN devices.
 const linuxTUNOffset = 16
 
+// Subnet routes live in a dedicated policy table so tsnet's fwmark-bypassed outer
+// WireGuard traffic never loops back into tailnetd0 when a peer endpoint sits inside
+// an advertised subnet.
+const (
+	linuxRouteTable   = "53"
+	linuxRulePref     = "5280"
+	linuxBypassFwmark = "0x80000/0xff0000"
+)
+
 // Device abstracts packet reads and writes on the Linux TUN interface.
 type Device struct {
 	raw  tun.Device
@@ -21,8 +30,11 @@ type Device struct {
 	mtu  int
 }
 
-// OpenDevice creates the Linux tailnetd0 interface, assigns fakePrefix's gateway address, and brings the link up.
+// OpenDevice creates the Linux tailnetd0 interface, assigns fakePrefix's gateway address, brings the link up, and installs the policy rule for tailnetd's subnet table.
 func OpenDevice(mtu int, gw, _ netip.Addr, fakePrefix netip.Prefix) (*Device, error) {
+	_ = runCmd("ip", "-4", "rule", "del", "pref", linuxRulePref)
+	_ = runCmd("ip", "-4", "route", "flush", "table", linuxRouteTable)
+
 	raw, err := tun.CreateTUN("tailnetd0", mtu)
 	if err != nil {
 		return nil, fmt.Errorf("create tun: %w", err)
@@ -38,6 +50,10 @@ func OpenDevice(mtu int, gw, _ netip.Addr, fakePrefix netip.Prefix) (*Device, er
 		return nil, err
 	}
 	if err := runCmd("ip", "link", "set", "dev", name, "mtu", fmt.Sprintf("%d", mtu), "up"); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	if err := runCmd("ip", "-4", "rule", "add", "pref", linuxRulePref, "not", "fwmark", linuxBypassFwmark, "lookup", linuxRouteTable); err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
@@ -88,22 +104,24 @@ func (d *Device) WritePacket(pkt []byte) error {
 	return err
 }
 
-// Close shuts down the TUN device, automatically dropping its kernel routes.
+// Close flushes tailnetd's policy routing table and rule, then shuts down the TUN device.
 func (d *Device) Close() error {
+	_ = runCmd("ip", "-4", "route", "flush", "table", linuxRouteTable)
+	_ = runCmd("ip", "-4", "rule", "del", "pref", linuxRulePref)
 	return d.raw.Close()
 }
 
 // LinuxRouteOps installs and removes IPv4 routes via iproute2.
 type LinuxRouteOps struct{}
 
-// AddRoute points dst at ifname in the main table.
+// AddRoute points dst at ifname in tailnetd's policy routing table.
 func (LinuxRouteOps) AddRoute(ifname string, dst netip.Prefix) error {
-	return runCmd("ip", "-4", "route", "replace", dst.String(), "dev", ifname)
+	return runCmd("ip", "-4", "route", "replace", dst.String(), "dev", ifname, "table", linuxRouteTable)
 }
 
-// DelRoute deletes dst from ifname, ignoring routes or interfaces already absent.
+// DelRoute deletes dst from ifname in tailnetd's policy routing table, ignoring routes or interfaces already absent.
 func (LinuxRouteOps) DelRoute(ifname string, dst netip.Prefix) error {
-	err := runCmd("ip", "-4", "route", "del", dst.String(), "dev", ifname)
+	err := runCmd("ip", "-4", "route", "del", dst.String(), "dev", ifname, "table", linuxRouteTable)
 	if err != nil && (strings.Contains(err.Error(), "No such process") || strings.Contains(err.Error(), "cannot find device")) {
 		return nil
 	}

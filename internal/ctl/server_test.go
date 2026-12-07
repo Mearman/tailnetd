@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"syscall"
 	"testing"
 )
 
@@ -41,7 +44,7 @@ func TestUnixSocketEndpointsAndPermissions(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "s.sock")
-	srv := NewServer(sock, stubBackend{})
+	srv := NewServer(sock, "", stubBackend{})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,5 +96,55 @@ func TestUnixSocketEndpointsAndPermissions(t *testing.T) {
 	}
 	if rr.Outcome != "found" || rr.FakeIP.String() != "198.18.0.10" {
 		t.Fatalf("ResolveResponse = %+v", rr)
+	}
+}
+
+func TestGroupSocketIsGroupWritableAndOwnedByGroup(t *testing.T) {
+	g, err := user.LookupGroupId(strconv.Itoa(os.Getgid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "tnctl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "g.sock")
+	srv := NewServer(sock, g.Name, stubBackend{})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	info, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o660 {
+		t.Fatalf("socket mode = %o, want 0660", mode)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("Stat_t unavailable")
+	}
+	if int(st.Gid) != os.Getgid() {
+		t.Fatalf("socket gid = %d, want %d", st.Gid, os.Getgid())
+	}
+}
+
+func TestUnknownGroupFailsStart(t *testing.T) {
+	dir, err := os.MkdirTemp("", "tnctl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "u.sock")
+	srv := NewServer(sock, "no-such-group-tailnetd", stubBackend{})
+	if err := srv.Start(); err == nil {
+		_ = srv.Shutdown(context.Background())
+		t.Fatal("Start succeeded with an unknown group")
+	}
+	if _, err := os.Stat(sock); err == nil {
+		t.Fatal("socket left behind after failed Start")
 	}
 }

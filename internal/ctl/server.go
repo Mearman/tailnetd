@@ -1,4 +1,4 @@
-// Package ctl serves root-only Unix domain socket control endpoints for tailnetd CLI commands.
+// Package ctl serves Unix domain socket control endpoints for tailnetd CLI commands, reachable by root and an optional configured group.
 package ctl
 
 import (
@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -69,15 +71,19 @@ type Backend interface {
 // Server exposes the HTTP-over-Unix-socket control API.
 type Server struct {
 	sockPath string
+	group    string
 	backend  Backend
 	ln       net.Listener
 	httpSrv  *http.Server
 }
 
-// NewServer constructs a control socket server at sockPath.
-func NewServer(sockPath string, backend Backend) *Server {
+// NewServer constructs a control socket server at sockPath. A non-empty group names the
+// operating-system group that is granted read and write access to the socket; an empty
+// group leaves the socket accessible to its owner (root when run as a daemon) only.
+func NewServer(sockPath, group string, backend Backend) *Server {
 	s := &Server{
 		sockPath: sockPath,
+		group:    group,
 		backend:  backend,
 	}
 	mux := http.NewServeMux()
@@ -91,7 +97,9 @@ func NewServer(sockPath string, backend Backend) *Server {
 	return s
 }
 
-// Start removes any stale socket, binds sockPath with mode 0600, and serves HTTP requests.
+// Start removes any stale socket, binds sockPath, and serves HTTP requests. The socket has
+// mode 0600, or mode 0660 owned by the configured group so that group members can query and
+// control the daemon without root.
 func (s *Server) Start() error {
 	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir socket dir: %w", err)
@@ -101,7 +109,28 @@ func (s *Server) Start() error {
 	if err != nil {
 		return fmt.Errorf("listen unix %s: %w", s.sockPath, err)
 	}
-	if err := os.Chmod(s.sockPath, 0o600); err != nil {
+	mode := os.FileMode(0o600)
+	if s.group != "" {
+		g, err := user.LookupGroup(s.group)
+		if err != nil {
+			_ = ln.Close()
+			_ = os.Remove(s.sockPath)
+			return fmt.Errorf("control socket group: %w", err)
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil {
+			_ = ln.Close()
+			_ = os.Remove(s.sockPath)
+			return fmt.Errorf("control socket group %q has non-numeric gid %q: %w", s.group, g.Gid, err)
+		}
+		if err := os.Chown(s.sockPath, -1, gid); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(s.sockPath)
+			return fmt.Errorf("chown %s to group %s: %w", s.sockPath, s.group, err)
+		}
+		mode = 0o660
+	}
+	if err := os.Chmod(s.sockPath, mode); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(s.sockPath)
 		return fmt.Errorf("chmod %s: %w", s.sockPath, err)

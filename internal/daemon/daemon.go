@@ -157,7 +157,7 @@ func New(cfg *config.Config, version string, logf func(string, ...any)) (*Daemon
 		return n, ok
 	})
 	d.eng.SetDNSHandler(d.dnsSrv.HandleQuery)
-	d.ctlSrv = ctl.NewServer(cfg.ControlSocket, d)
+	d.ctlSrv = ctl.NewServer(cfg.ControlSocket, cfg.ControlSocketGroup, d)
 	return d, nil
 }
 

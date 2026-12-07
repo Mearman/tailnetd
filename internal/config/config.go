@@ -30,11 +30,14 @@ var (
 
 // Config holds the daemon settings loaded from JSON.
 type Config struct {
-	Hostname      string          `json:"hostname"`
-	StateDir      string          `json:"state_dir"`
-	ControlSocket string          `json:"control_socket"`
-	TUN           TUNConfig       `json:"tun"`
-	Tailnets      []TailnetConfig `json:"tailnets"`
+	Hostname      string `json:"hostname"`
+	StateDir      string `json:"state_dir"`
+	ControlSocket string `json:"control_socket"`
+	// ControlSocketGroup names an operating-system group allowed to use the control socket
+	// without root; empty keeps the socket root-only.
+	ControlSocketGroup string          `json:"control_socket_group,omitempty"`
+	TUN                TUNConfig       `json:"tun"`
+	Tailnets           []TailnetConfig `json:"tailnets"`
 }
 
 // TUNConfig configures the FakeIP tunnel interface.

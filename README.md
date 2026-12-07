@@ -19,6 +19,7 @@
   "hostname": "workstation",
   "state_dir": "/var/lib/tailnetd",
   "control_socket": "/var/run/tailnetd.sock",
+  "control_socket_group": "admin",
   "tun": {
     "fake_range": "198.18.0.0/15",
     "mtu": 1500
@@ -36,6 +37,8 @@
   ]
 }
 ```
+
+`control_socket_group` is optional. When omitted, the control socket is mode 0600 and only root can run `tailnetd status`, `login` and `resolve`. When set to an operating-system group name, the socket is owned by that group with mode 0660, so its members can use the CLI without root; the daemon refuses to start if the group does not exist. Membership of the group grants every control endpoint, including `login`, so name a group whose members you already trust with the daemon.
 
 ## Usage
 

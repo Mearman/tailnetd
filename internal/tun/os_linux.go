@@ -119,6 +119,15 @@ func (LinuxRouteOps) AddRoute(ifname string, dst netip.Prefix) error {
 	return runCmd("ip", "-4", "route", "replace", dst.String(), "dev", ifname, "table", linuxRouteTable)
 }
 
+// HasRoute reports whether tailnetd's policy routing table routes exactly dst through ifname.
+func (LinuxRouteOps) HasRoute(ifname string, dst netip.Prefix) (bool, error) {
+	out, err := exec.Command("ip", "-4", "route", "show", dst.String(), "dev", ifname, "table", linuxRouteTable).Output()
+	if err != nil {
+		return false, fmt.Errorf("ip route show %s: %w", dst, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 // DelRoute deletes dst from ifname in tailnetd's policy routing table, ignoring routes or interfaces already absent.
 func (LinuxRouteOps) DelRoute(ifname string, dst netip.Prefix) error {
 	err := runCmd("ip", "-4", "route", "del", dst.String(), "dev", ifname, "table", linuxRouteTable)

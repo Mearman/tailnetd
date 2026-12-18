@@ -103,6 +103,19 @@ func (DarwinRouteOps) AddRoute(ifname string, dst netip.Prefix) error {
 	return err
 }
 
+// HasRoute reports whether the routing table sends exactly dst through ifname. route get answers with the best
+// match, which is the default route when dst is missing, so the answer's destination, mask and interface are all compared.
+func (DarwinRouteOps) HasRoute(ifname string, dst netip.Prefix) (bool, error) {
+	out, err := exec.Command("/sbin/route", "-n", "get", "-inet", "-net", dst.Addr().String(), "-netmask", netmaskOf(dst)).CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(out), "not in table") {
+			return false, nil
+		}
+		return false, fmt.Errorf("route get %s: %w: %s", dst, err, strings.TrimSpace(string(out)))
+	}
+	return routeGetMatches(string(out), ifname, dst), nil
+}
+
 // DelRoute deletes dst from the routing table, ignoring entries already absent.
 func (DarwinRouteOps) DelRoute(_ string, dst netip.Prefix) error {
 	err := runCmd("/sbin/route", "-q", "-n", "delete", "-inet", "-net", dst.String())

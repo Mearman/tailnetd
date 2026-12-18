@@ -62,16 +62,24 @@ func TestResolverManagerPreservesUnmanagedFiles(t *testing.T) {
 type fakeRouteOps struct {
 	added   []netip.Prefix
 	deleted []netip.Prefix
+	// lost holds routes the fake operating system no longer has, as when the kernel's routing table is rebuilt. A route
+	// is present once it has been added, unless it is in lost, and AddRoute puts it back.
+	lost map[netip.Prefix]bool
 }
 
 func (f *fakeRouteOps) AddRoute(_ string, dst netip.Prefix) error {
 	f.added = append(f.added, dst)
+	delete(f.lost, dst)
 	return nil
 }
 
 func (f *fakeRouteOps) DelRoute(_ string, dst netip.Prefix) error {
 	f.deleted = append(f.deleted, dst)
 	return nil
+}
+
+func (f *fakeRouteOps) HasRoute(_ string, dst netip.Prefix) (bool, error) {
+	return !f.lost[dst], nil
 }
 
 func TestRouteManagerDiffAndCGNATGuard(t *testing.T) {
@@ -102,5 +110,46 @@ func TestRouteManagerDiffAndCGNATGuard(t *testing.T) {
 	want2 := []netip.Prefix{netip.MustParsePrefix("10.32.16.0/20")}
 	if !reflect.DeepEqual(rm.Active(), want2) {
 		t.Fatalf("active = %v, want %v", rm.Active(), want2)
+	}
+}
+
+func TestRouteManagerEnsureReinstallsALostRoute(t *testing.T) {
+	fake := netip.MustParsePrefix("198.18.0.0/15")
+	ops := &fakeRouteOps{lost: map[netip.Prefix]bool{}}
+	rm := NewRouteManager("utun9", ops)
+
+	if err := rm.Ensure(fake); err != nil || len(ops.added) != 0 {
+		t.Fatalf("a present route was touched: err=%v added=%v", err, ops.added)
+	}
+
+	ops.lost[fake] = true
+	if err := rm.Ensure(fake); err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Prefix{fake}; !reflect.DeepEqual(ops.added, want) {
+		t.Fatalf("added = %v, want %v", ops.added, want)
+	}
+	if err := rm.Ensure(fake); err != nil || len(ops.added) != 1 {
+		t.Fatalf("a route put back was added again: err=%v added=%v", err, ops.added)
+	}
+}
+
+func TestRouteManagerReconcileReinstallsALostSubnetRoute(t *testing.T) {
+	subnet := netip.MustParsePrefix("10.32.0.0/20")
+	ops := &fakeRouteOps{lost: map[netip.Prefix]bool{}}
+	rm := NewRouteManager("utun9", ops)
+	if err := rm.Reconcile([]netip.Prefix{subnet}); err != nil {
+		t.Fatal(err)
+	}
+
+	ops.lost[subnet] = true
+	if err := rm.Reconcile([]netip.Prefix{subnet}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Prefix{subnet, subnet}; !reflect.DeepEqual(ops.added, want) {
+		t.Fatalf("added = %v, want %v", ops.added, want)
+	}
+	if want := []netip.Prefix{subnet}; !reflect.DeepEqual(rm.Active(), want) {
+		t.Fatalf("active = %v, want %v", rm.Active(), want)
 	}
 }

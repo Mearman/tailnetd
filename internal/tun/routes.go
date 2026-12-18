@@ -16,6 +16,9 @@ var (
 type RouteOps interface {
 	AddRoute(ifname string, dst netip.Prefix) error
 	DelRoute(ifname string, dst netip.Prefix) error
+	// HasRoute reports whether the operating system routes exactly dst through ifname, which a route does not
+	// after the kernel's routing table is rebuilt or another program deletes it.
+	HasRoute(ifname string, dst netip.Prefix) (bool, error)
 }
 
 // RouteManager tracks and diffs advertised subnet routes installed on a utun interface.
@@ -61,6 +64,9 @@ func (rm *RouteManager) Reconcile(desired []netip.Prefix) error {
 			continue
 		}
 		if _, already := rm.active[p]; already {
+			if err := rm.Ensure(p); err != nil && firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if err := rm.ops.AddRoute(rm.ifname, p); err != nil {
@@ -72,6 +78,17 @@ func (rm *RouteManager) Reconcile(desired []netip.Prefix) error {
 		rm.active[p] = struct{}{}
 	}
 	return firstErr
+}
+
+// Ensure installs dst again if the operating system no longer routes it through the interface. It never touches a
+// route that is present, so a healthy table sees no route messages, which the tailnets' network monitors would
+// otherwise treat as a change.
+func (rm *RouteManager) Ensure(dst netip.Prefix) error {
+	ok, err := rm.ops.HasRoute(rm.ifname, dst)
+	if err != nil || ok {
+		return err
+	}
+	return rm.ops.AddRoute(rm.ifname, dst)
 }
 
 // Active returns a sorted copy of currently installed subnet routes.

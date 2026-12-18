@@ -29,20 +29,20 @@ import (
 
 // Daemon runs the full multi-tailnet router, FakeIP tunnel, DNS server, and control socket.
 type Daemon struct {
-	version     string
-	cfg         *config.Config
-	fakePrefix  netip.Prefix
-	pool        *fakeip.Pool
-	router      *router.Router
-	nodes       map[string]*tailnet.Node
-	nodeOrder   []*tailnet.Node
-	hostnames   map[string]string
-	tunDev      *tun.Device
-	eng         *tun.Engine
-	dnsSrv      *dns.Server
-	routeMgr *tun.RouteManager
-	dnsMgr   tun.SystemDNS
-	ctlSrv   *ctl.Server
+	version    string
+	cfg        *config.Config
+	fakePrefix netip.Prefix
+	pool       *fakeip.Pool
+	router     *router.Router
+	nodes      map[string]*tailnet.Node
+	nodeOrder  []*tailnet.Node
+	hostnames  map[string]string
+	tunDev     *tun.Device
+	eng        *tun.Engine
+	dnsSrv     *dns.Server
+	routeMgr   *tun.RouteManager
+	dnsMgr     tun.SystemDNS
+	ctlSrv     *ctl.Server
 
 	reconcileCh chan struct{}
 	cancel      context.CancelFunc
@@ -409,6 +409,13 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 		changed, err := d.dnsMgr.Sync(d.pool.Peer(), domains, searches)
 		if err != nil {
 			d.logf("sync resolver: %v", err)
+		}
+
+		// The fake range is installed once, when the device opens, so a table rebuilt later (the kernel failing
+		// to read it under memory pressure, another program deleting it) would leave every tailnet name
+		// resolving to an address nothing routes.
+		if err := d.routeMgr.Ensure(d.fakePrefix); err != nil {
+			d.logf("ensure fake range route: %v", err)
 		}
 
 		desired := d.router.DesiredSubnets(d.fakePrefix, lans)

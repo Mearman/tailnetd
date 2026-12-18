@@ -38,6 +38,10 @@ func (unsupportedRouteOps) AddRoute(_ string, _ netip.Prefix) error {
 	return errors.New("unsupported platform")
 }
 
+func (unsupportedRouteOps) HasRoute(_ string, _ netip.Prefix) (bool, error) {
+	return false, errors.New("unsupported platform")
+}
+
 func (unsupportedRouteOps) DelRoute(_ string, _ netip.Prefix) error {
 	return errors.New("unsupported platform")
 }

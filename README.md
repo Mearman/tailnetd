@@ -49,6 +49,10 @@ sudo tailnetd login personal
 sudo tailnetd resolve db.personal
 ```
 
+## Releases
+
+Every push to `main` that contains a `fix`, `feat` or breaking conventional commit since the last tag is released by CI: [svu](https://github.com/caarlos0/svu) works out the version and [GoReleaser](https://goreleaser.com) builds and publishes it. Other commit types do not release on their own, and tags are never pushed by hand.
+
 ## Licence
 
 [BSD 3-Clause](LICENSE)

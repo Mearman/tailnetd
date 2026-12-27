@@ -1,0 +1,2 @@
+# Stay on 0.x: a breaking change bumps the minor version until 1.0.0 is chosen deliberately.
+v0: true

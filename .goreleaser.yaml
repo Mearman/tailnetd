@@ -1,0 +1,55 @@
+version: 2
+project_name: tailnetd
+
+builds:
+  - main: ./cmd/tailnetd
+    binary: tailnetd
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+
+# Archive names are a contract: the Mearman/ansible tailnetd role builds download URLs from them.
+archives:
+  - formats: [tar.gz]
+    name_template: >-
+      tailnetd-{{ .Tag }}-{{ if eq .Arch "amd64" }}x86_64{{ else }}aarch64{{ end }}-{{ if eq .Os "darwin" }}apple-darwin{{ else }}unknown-linux-gnu{{ end }}
+    wrap_in_directory: true
+    files:
+      - none*
+
+# One "<hash>  <file name>" .sha256 per archive. The built-in split checksum writes the bare hash, so the sign pipe writes the files instead.
+checksum:
+  disable: true
+signs:
+  - id: sha256
+    artifacts: archive
+    cmd: sh
+    signature: "${artifact}.sha256"
+    args:
+      - -c
+      - cd "$(dirname "$1")" && shasum -a 256 "$(basename "$1")" > "$(basename "$2")"
+      - sh
+      - "${artifact}"
+      - "${signature}"
+
+changelog:
+  use: git
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([^)]*\))?!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([^)]*\))?!?:.+$'
+      order: 1
+    - title: Other Changes
+      order: 2
+
+release:
+  name_template: "{{ .Tag }}"
+  # GitHub creates the tag at this commit when the draft is published, so a failed run leaves no tag behind.
+  target_commitish: "{{ .Commit }}"
+  replace_existing_draft: true

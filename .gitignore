@@ -2,3 +2,4 @@
 /tailnetd
 *.test
 coverage.out
+/dist

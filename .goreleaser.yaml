@@ -29,12 +29,10 @@ signs:
     artifacts: archive
     cmd: sh
     signature: "${artifact}.sha256"
+    # GoReleaser expands every $name in args itself (shell positionals included), so the paths are written in directly; $( ) is left for the shell.
     args:
       - -c
-      - cd "$(dirname "$1")" && shasum -a 256 "$(basename "$1")" > "$(basename "$2")"
-      - sh
-      - "${artifact}"
-      - "${signature}"
+      - cd "$(dirname "${artifact}")" && shasum -a 256 "$(basename "${artifact}")" > "$(basename "${signature}")"
 
 changelog:
   use: git
